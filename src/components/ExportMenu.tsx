@@ -18,7 +18,8 @@ export function ExportMenu({ data, weekKey, notify }: { data: AppData; weekKey: 
   }
   const calendar = () => {
     download('回环-每周复盘提醒.ics', createCalendar(data.settings), 'text/calendar;charset=utf-8')
-    notify('周日提醒已下载，可导入系统日历')
+    const dayLabels = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+    notify(`${dayLabels[data.settings.reviewDay] ?? '周日'}提醒已下载，可导入系统日历`)
   }
   return (
     <DropdownMenu.Root>

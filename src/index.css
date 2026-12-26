@@ -1326,3 +1326,7 @@ input[type='checkbox'] { accent-color: var(--pine-900); }
   .monthly-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
   .monthly-grid strong { font-size: 1.2rem; }
 }
+
+.demo-preview-banner { margin: 12px 14px 0; padding: 10px 14px; border: 1px solid rgba(201, 139, 44, 0.4); border-radius: 12px; background: var(--amber-tint); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.demo-preview-banner span { color: var(--amber-700); font-size: 0.74rem; font-weight: 600; }
+.demo-preview-banner .text-button { min-height: 44px; color: var(--amber-700); font-weight: 600; }

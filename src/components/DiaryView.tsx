@@ -1,9 +1,9 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, CalendarDays, Compass, Download, FileUp, MoonStar, PenLine, Plus, Trash2, TriangleAlert } from 'lucide-react'
 import { addDays, format } from 'date-fns'
 import type { AppData, DiaryEntry } from '../types'
-import { createDiaryMarkdown, diaryEntriesForWeek, diaryStats, diaryWeekday, parseDiaryMarkdownDetailed, todayKey } from '../lib/diary'
+import { appendUniqueBlocks, computeDiaryImport, createDiaryMarkdown, diaryEntriesForWeek, diaryStats, diaryWeekday, parseDiaryMarkdownDetailed, todayKey } from '../lib/diary'
 import type { UnassignedDiaryChunk } from '../lib/diary'
 import { ensureEntry, weekLabel } from '../lib/week'
 
@@ -15,9 +15,14 @@ type ImportPreviewState = {
   assignments: Record<string, string>
 }
 
+const UNSAVED_CONFIRM = '有未保存修改，离开将丢失，确定继续吗？'
+
 type Props = {
   data: AppData
   weekKey: string
+  selectedDate: string
+  onSelectDate: (date: string) => void
+  onDirtyChange: (dirty: boolean) => void
   onSave: (entry: DiaryEntry) => void
   onDelete: (date: string) => void
   onImport: (entries: DiaryEntry[]) => void
@@ -25,23 +30,48 @@ type Props = {
   notify: (message: string) => void
 }
 
-export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWeek, notify }: Props) {
-  const [selectedDate, setSelectedDate] = useState(todayKey())
+export function DiaryView({ data, weekKey, selectedDate, onSelectDate, onDirtyChange, onSave, onDelete, onImport, onOpenWeek, notify }: Props) {
+  const selectedEntry = data.diary[selectedDate]
+  const [draftState, setDraftState] = useState({ date: selectedDate, text: selectedEntry?.content ?? '' })
+  const draft = draftState.date === selectedDate ? draftState.text : (selectedEntry?.content ?? '')
+  const dirty = draft.trim() !== (selectedEntry?.content ?? '').trim()
+
   const [quickLine, setQuickLine] = useState('')
   const [evening, setEvening] = useState({ highlight: '', drift: '', tomorrow: '' })
   const [importPreview, setImportPreview] = useState<ImportPreviewState | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const selectedEntry = data.diary[selectedDate]
   const weekEntries = diaryEntriesForWeek(data.diary, weekKey)
   const recentEntries = Object.values(data.diary).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 10)
   const stats = diaryStats(data.diary)
   const currentWeekEntry = ensureEntry(data.entries[weekKey], data.domains)
   const focusDomains = data.domains.filter((domain) => currentWeekEntry.reviews[domain.id]?.next?.trim())
 
+  useEffect(() => { onDirtyChange(dirty) }, [dirty, onDirtyChange])
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange])
+  useEffect(() => {
+    if (!dirty) return
+    const handler = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [dirty])
+
+  const confirmDiscard = () => !dirty || window.confirm(UNSAVED_CONFIRM)
+
+  const changeDate = (nextDate: string): boolean => {
+    if (nextDate === selectedDate) return true
+    if (!confirmDiscard()) return false
+    setDraftState({ date: nextDate, text: data.diary[nextDate]?.content ?? '' })
+    onSelectDate(nextDate)
+    return true
+  }
+
   const appendToDiary = (date: string, block: string, message: string) => {
-    const existing = data.diary[date]?.content.trim()
-    const content = existing ? `${existing}\n\n${block}` : block
-    onSave({ date, content, updatedAt: new Date().toISOString() })
+    const existingSaved = data.diary[date]?.content ?? ''
+    const mergedSaved = appendUniqueBlocks(existingSaved, [block])
+    onSave({ date, content: mergedSaved, updatedAt: new Date().toISOString() })
+    if (date === selectedDate) {
+      setDraftState({ date: selectedDate, text: appendUniqueBlocks(draft, [block]) })
+    }
     notify(message)
   }
 
@@ -70,11 +100,11 @@ export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWee
   }
 
   const moveDate = (amount: number) => {
-    setSelectedDate(format(addDays(new Date(`${selectedDate}T12:00:00`), amount), 'yyyy-MM-dd'))
+    changeDate(format(addDays(new Date(`${selectedDate}T12:00:00`), amount), 'yyyy-MM-dd'))
   }
 
   const openEditor = (date: string) => {
-    setSelectedDate(date)
+    if (!changeDate(date)) return
     window.requestAnimationFrame(() => document.querySelector('.diary-editor-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
   }
 
@@ -96,24 +126,9 @@ export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWee
     setImportPreview({ name: file.name, entries: result.entries, unassigned: result.unassigned, frontmatterRemoved: result.frontmatterRemoved, assignments: {} })
   }
 
-  const importComputed = useMemo(() => {
-    if (!importPreview) return []
-    const byDate = new Map<string, DiaryEntry>()
-    importPreview.entries.forEach((entry) => byDate.set(entry.date, { ...entry }))
-    importPreview.unassigned.forEach((chunk) => {
-      const date = importPreview.assignments[chunk.id]
-      if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return
-      const existing = byDate.get(date)
-      if (existing) {
-        if (!existing.content.includes(chunk.text)) byDate.set(date, { ...existing, content: `${existing.content}\n\n${chunk.text}`, updatedAt: new Date().toISOString() })
-      } else {
-        byDate.set(date, { date, content: chunk.text, updatedAt: new Date().toISOString() })
-      }
-    })
-    return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
-  }, [importPreview])
-
-  const overwriteCount = importPreview ? importPreview.entries.filter((entry) => data.diary[entry.date]).length : 0
+  const { items: importComputed, overwriteCount } = importPreview
+    ? computeDiaryImport(importPreview.entries, importPreview.unassigned, importPreview.assignments, data.diary)
+    : { items: [] as DiaryEntry[], overwriteCount: 0 }
 
   const exportAll = () => {
     const entries = Object.values(data.diary).sort((a, b) => a.date.localeCompare(b.date))
@@ -161,8 +176,8 @@ export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWee
             <span className="chart-unit">确认后才会写入本地</span>
           </div>
           <p className="import-summary">
-            识别到 {importPreview.entries.length} 天日记{importPreview.entries.length ? `（${importPreview.entries[0].date} — ${importPreview.entries[importPreview.entries.length - 1].date}）` : ''}
-            {overwriteCount > 0 ? `，其中 ${overwriteCount} 天已有日记将被新内容更新` : ''}
+            最终合并 {importComputed.length} 天日记（文件识别到 {importPreview.entries.length} 天{importPreview.entries.length ? `：${importPreview.entries[0].date} — ${importPreview.entries[importPreview.entries.length - 1].date}` : ''}）
+            {overwriteCount > 0 ? `，其中 ${overwriteCount} 天已有日记，将在原正文后追加合并、不覆盖旧内容` : ''}
             {importPreview.frontmatterRemoved ? '，文件顶部 frontmatter 已忽略' : ''}。
           </p>
           {importComputed.length > 0 && (
@@ -171,7 +186,7 @@ export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWee
                 <div key={entry.date} className="import-entry-row">
                   <strong>{entry.date}<small>{diaryWeekday(entry.date)}</small></strong>
                   <p>{entry.content.slice(0, 70)}{entry.content.length > 70 ? '…' : ''}</p>
-                  <small>{data.diary[entry.date] ? '将更新已有日记' : '新增日记'} · {entry.content.length} 字</small>
+                  <small>{data.diary[entry.date] ? '追加合并到已有日记' : '新增日记'} · {entry.content.length} 字</small>
                 </div>
               ))}
             </div>
@@ -179,7 +194,7 @@ export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWee
           {importPreview.unassigned.length > 0 && (
             <div className="unassigned-block" role="note">
               <strong><TriangleAlert size={17} />有未归属内容（{importPreview.unassigned.length} 段）</strong>
-              <p>以下文字没有对应的日期标题，默认不会导入，也不会静默丢失：你可以为每一段指定归属日期后并入本次导入。</p>
+              <p>以下文字没有对应的日期标题，默认不会导入，也不会静默丢失：你可以为每一段指定归属日期后并入本次导入。若目标日期已有日记，会在保留原正文的基础上追加。</p>
               {importPreview.unassigned.map((chunk) => (
                 <div className="unassigned-item" key={chunk.id}>
                   <p>{chunk.text}</p>
@@ -189,7 +204,7 @@ export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWee
             </div>
           )}
           <div className="import-panel-actions">
-            <button className="primary-button" disabled={!importComputed.length} onClick={() => { onImport(importComputed); setImportPreview(null) }}>确认导入并更新 {importComputed.length} 篇日记</button>
+            <button className="primary-button" disabled={!importComputed.length} onClick={() => { onImport(importComputed); setImportPreview(null) }}>确认导入 {importComputed.length} 篇日记（追加合并）</button>
             <button className="text-button" onClick={() => setImportPreview(null)}>取消导入</button>
           </div>
         </section>
@@ -236,9 +251,12 @@ export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWee
 
       <div className="diary-layout">
         <DiaryEditor
-          key={`${selectedDate}-${selectedEntry?.updatedAt ?? 'empty'}`}
+          key={selectedDate}
           date={selectedDate}
           entry={selectedEntry}
+          draft={draft}
+          dirty={dirty}
+          onDraftChange={(text) => setDraftState({ date: selectedDate, text })}
           onMoveDate={moveDate}
           onSave={onSave}
           onDelete={onDelete}
@@ -248,7 +266,7 @@ export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWee
           <section className="diary-tool-card">
             <div className="section-heading compact"><div><span className="section-index">IMPORT / EXPORT</span><h2>Markdown 进出</h2></div></div>
             <p>支持宽松日期格式：<code>2026-12-18</code>、<code>2026.12.18</code>、<code>2026/12/18</code>、<code>2026年12月18日</code>、全角数字，以及 <code>【】</code>、<code>**加粗**</code>、<code>- 列表</code>、<code>Day </code> 等装饰；不强制 <code>##</code> 标题，可带或不带星期。</p>
-            <p>自动忽略 YAML frontmatter；没有日期的前置文字会在预览中标为「未归属内容」供你手动指定日期；同一文件内同日合并，重复导入同一天时用新内容更新旧内容。仅支持 .md／.markdown／.txt 文本，暂不支持图片 OCR。</p>
+            <p>自动忽略 YAML frontmatter 和本应用导出的文件标题／导出时间行；没有日期的前置文字会在预览中标为「未归属内容」供你手动指定日期；同日重复内容按段落去重追加，不会覆盖你已有的正文。仅支持 .md／.markdown／.txt 文本，暂不支持图片 OCR。</p>
             <div className="diary-tool-actions">
               <button className="secondary-button" onClick={() => fileInputRef.current?.click()}><FileUp size={16} />选择 .md／.txt 文件</button>
               <button className="secondary-button" onClick={exportWeek}><Download size={16} />导出本周</button>
@@ -275,22 +293,26 @@ export function DiaryView({ data, weekKey, onSave, onDelete, onImport, onOpenWee
   )
 }
 
-function DiaryEditor({ date, entry, onMoveDate, onSave, onDelete }: {
+function DiaryEditor({ date, entry, draft, dirty, onDraftChange, onMoveDate, onSave, onDelete }: {
   date: string
   entry?: DiaryEntry
+  draft: string
+  dirty: boolean
+  onDraftChange: (text: string) => void
   onMoveDate: (amount: number) => void
   onSave: (entry: DiaryEntry) => void
   onDelete: (date: string) => void
 }) {
-  const [draft, setDraft] = useState(entry?.content ?? '')
   const trimmed = draft.trim()
-  const dirty = trimmed !== (entry?.content ?? '').trim()
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!trimmed && !entry) return
     if (!trimmed && entry) {
-      if (window.confirm('这一天内容为空，要删除这篇日记吗？')) onDelete(date)
+      if (window.confirm('这一天内容为空，要删除这篇日记吗？')) {
+        onDraftChange('')
+        onDelete(date)
+      }
       return
     }
     onSave({ date, content: trimmed, updatedAt: new Date().toISOString() })
@@ -299,16 +321,16 @@ function DiaryEditor({ date, entry, onMoveDate, onSave, onDelete }: {
   return (
     <section className="diary-editor-card" aria-labelledby="diary-editor-title">
       <div className="diary-date-bar">
-        <button aria-label="前一天" onClick={() => onMoveDate(-1)}><ArrowLeft size={18} /></button>
+        <button type="button" aria-label="前一天" onClick={() => onMoveDate(-1)}><ArrowLeft size={18} /></button>
         <div><span className="section-index">{date === todayKey() ? 'TODAY' : 'DIARY DATE'}</span><h2 id="diary-editor-title">{format(new Date(`${date}T12:00:00`), 'yyyy年M月d日')}<small>{diaryWeekday(date)}</small></h2></div>
-        <button aria-label="后一天" onClick={() => onMoveDate(1)}><ArrowRight size={18} /></button>
+        <button type="button" aria-label="后一天" onClick={() => onMoveDate(1)}><ArrowRight size={18} /></button>
       </div>
       <form onSubmit={submit}>
-        <textarea value={draft} onChange={(event) => setDraft(event.target.value)} rows={14} placeholder={'今天发生了什么？\n\n可以随手写事实、消费、睡眠、训练、工作卡点。之后导出 Markdown，或让周检从这里提取。'} />
+        <textarea value={draft} onChange={(event) => onDraftChange(event.target.value)} rows={14} placeholder={'今天发生了什么？\n\n可以随手写事实、消费、睡眠、训练、工作卡点。之后导出 Markdown，或让周检从这里提取。'} />
         <div className="diary-editor-footer">
           <span>{trimmed.length} 字{entry?.updatedAt ? ` · 上次保存 ${format(new Date(entry.updatedAt), 'M月d日 HH:mm')}` : ''}{dirty ? ' · 未保存' : ''}</span>
           <div>
-            {entry && <button type="button" className="diary-delete" onClick={() => { if (window.confirm(`删除 ${date} 的日记吗？`)) onDelete(date) }}><Trash2 size={16} />删除</button>}
+            {entry && <button type="button" className="diary-delete" onClick={() => { if (window.confirm(`删除 ${date} 的日记吗？`)) { onDraftChange(''); onDelete(date) } }}><Trash2 size={16} />删除</button>}
             <button className="primary-button" type="submit" disabled={!dirty}>{entry ? '保存修改' : '保存日记'}</button>
           </div>
         </div>

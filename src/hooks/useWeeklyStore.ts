@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import { createDemoData, normalizeAppData } from '../lib/week'
-import { loadFromIdb, maybeAutoSnapshot, saveToIdb } from '../lib/storage'
+import { createBlankAppData, normalizeAppData } from '../lib/week'
+import { migrateLegacyDemoData } from '../lib/demo-cleanup'
+import { loadFromIdb, maybeAutoSnapshot, saveSnapshot, saveToIdb } from '../lib/storage'
 import type { AppData } from '../types'
 
 const STORAGE_KEY = 'huanloop-weekly-v1'
+const DEMO_MIGRATION_FLAG = 'huanloop-demo-cleanup-v1'
 
 function readLocalMirror(): AppData {
   try {
@@ -16,7 +18,7 @@ function readLocalMirror(): AppData {
   } catch {
     // A malformed local mirror should not block startup.
   }
-  return createDemoData()
+  return createBlankAppData()
 }
 
 export function useWeeklyStore() {
@@ -34,15 +36,23 @@ export function useWeeklyStore() {
   useEffect(() => {
     let active = true
     loadFromIdb()
+      .catch(() => null)
       .then((saved) => {
         if (!active) return
-        if (saved && !dirtyRef.current) {
-          const normalized = normalizeAppData(saved)
-          if (normalized) setDataState(normalized)
+        if (localStorage.getItem(DEMO_MIGRATION_FLAG) === '1') {
+          if (saved && !dirtyRef.current) {
+            const normalized = normalizeAppData(saved)
+            if (normalized) setDataState(normalized)
+          }
+        } else {
+          const snapshotBase = saved && !dirtyRef.current ? (normalizeAppData(saved) ?? dataRef.current) : dataRef.current
+          void saveSnapshot(snapshotBase, '演示数据清理迁移前快照').catch(() => {})
+          localStorage.setItem(DEMO_MIGRATION_FLAG, '1')
+          if (dirtyRef.current) setDataState((latest) => migrateLegacyDemoData(latest).data)
+          else setDataState(snapshotBase && migrateLegacyDemoData(snapshotBase).changed ? migrateLegacyDemoData(snapshotBase).data : snapshotBase)
         }
         setIdbReady(true)
       })
-      .catch(() => { if (active) setIdbReady(true) })
     return () => { active = false }
   }, [])
 

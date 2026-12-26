@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { CalendarDays, ChartNoAxesCombined, Check, ChevronLeft, ChevronRight, ClipboardCheck, Download, HeartPulse, LayoutGrid, NotebookPen, Plus, ReceiptText, RefreshCw, Settings2 } from 'lucide-react'
 import { WeekView } from './components/WeekView'
 import { ReviewView } from './components/ReviewView'
@@ -6,7 +6,10 @@ import { FrameworkView } from './components/FrameworkView'
 import { QuickCapture } from './components/QuickCapture'
 import { ExportMenu } from './components/ExportMenu'
 import { useWeeklyStore } from './hooks/useWeeklyStore'
-import { currentMonday, ensureEntry, moveWeek, weekKeyFor, weekLabel, weekNumber } from './lib/week'
+import { createDemoData, currentMonday, ensureEntry, mondayFromKey, moveWeek, weekKeyFor, weekLabel, weekNumber } from './lib/week'
+import { clearDemoData, findUncertainDemoWeeks } from './lib/demo-cleanup'
+import { mondayKeyForDate, todayKey } from './lib/diary'
+import { addDays, format } from 'date-fns'
 import { expenseDuplicateKey } from './lib/expenses'
 import { mergeDailyHealthRecords } from './lib/health-import'
 import { saveSnapshot } from './lib/storage'
@@ -52,8 +55,44 @@ export default function App() {
     return () => window.removeEventListener('beforeinstallprompt', handler)
   }, [])
 
+  const [selectedDate, setSelectedDate] = useState(todayKey())
+  const [demoPreview, setDemoPreview] = useState<AppData | null>(null)
+  const diaryDirtyRef = useRef(false)
+  const handleDiaryDirtyChange = useCallback((dirty: boolean) => { diaryDirtyRef.current = dirty }, [])
+  const confirmUnsavedDiaryDraft = useCallback(() => {
+    if (!diaryDirtyRef.current) return true
+    const ok = window.confirm('有未保存修改，离开将丢失，确定继续吗？')
+    if (ok) diaryDirtyRef.current = false
+    return ok
+  }, [])
+
   const notify = (message: string) => setToast(message)
-  const navigate = (next: View) => { setView(next); window.scrollTo({ top: 0, behavior: 'smooth' }) }
+  const navigate = (next: View) => {
+    if (view === 'diary' && next !== 'diary' && !confirmUnsavedDiaryDraft()) return
+    setDemoPreview(null)
+    setView(next)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const applySelectedWeek = (nextWeek: string) => {
+    const sunday = format(addDays(mondayFromKey(nextWeek), 6), 'yyyy-MM-dd')
+    const today = todayKey()
+    const nextDate = selectedDate >= nextWeek && selectedDate <= sunday ? selectedDate : (today >= nextWeek && today <= sunday ? today : nextWeek)
+    setSelectedWeek(nextWeek)
+    setSelectedDate(nextDate)
+  }
+
+  const changeWeekBy = (amount: number) => {
+    if (view === 'diary' && !confirmUnsavedDiaryDraft()) return
+    applySelectedWeek(moveWeek(selectedWeek, amount))
+    setDemoPreview(null)
+  }
+
+  const selectDiaryDate = (date: string) => {
+    setSelectedDate(date)
+    const monday = mondayKeyForDate(date)
+    if (monday !== selectedWeek) setSelectedWeek(monday)
+  }
   const scrollReviewTop = () => window.requestAnimationFrame(() => document.querySelector('.review-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
 
   const updateEntry = (updater: (draft: WeekEntry) => void) => {
@@ -66,6 +105,10 @@ export default function App() {
   }
 
   const openReview = (domainId?: string) => {
+    if (demoPreview) {
+      notify('演示预览不会写入真实周检，请先退出预览')
+      return
+    }
     const nextDomain = domainId ?? data.domains.find((domain) => !entry.reviews[domain.id]?.done)?.id ?? 'overall'
     setActiveDomainId(nextDomain)
     navigate('review')
@@ -131,6 +174,10 @@ export default function App() {
   }
 
   const carryAction = (action: ActionItem) => {
+    if (demoPreview) {
+      notify('请先退出演示预览再结转行动')
+      return
+    }
     const currentNext = entry.reviews[action.domainId]?.next.trim()
     if (currentNext && currentNext !== action.text && !window.confirm(`这一域已有下周动作：\n${currentNext}\n\n要用“${action.text}”替换吗？`)) return
     changeReview(action.domainId, 'next', action.text)
@@ -265,14 +312,30 @@ export default function App() {
   }
 
   const clearDemo = () => {
-    if (!window.confirm('只清理演示周数据，保留你写过的全部日记和你修改过的周。继续吗？')) return
-    void saveSnapshot(data, '清理演示周之前的自动快照').catch(() => {})
-    setData((previous) => {
-      const entries = Object.fromEntries(Object.entries(previous.entries).filter(([, item]) => !(previous.isDemo || item.isDemo)))
-      return { ...previous, entries, isDemo: false }
+    const preview = clearDemoData(data)
+    const uncertainWeeks = findUncertainDemoWeeks(data)
+    const hasCertain = preview.removedWeeks > 0 || preview.removedDiaryCount > 0 || preview.removedGoalCount > 0
+    if (!hasCertain && !uncertainWeeks.length) {
+      notify('当前没有可清理的演示数据')
+      return
+    }
+    if (hasCertain && !window.confirm(`将清理 ${preview.removedWeeks} 个演示周、${preview.removedDiaryCount} 篇原版未改动的演示日记和 ${preview.removedGoalCount} 个演示目标。你自己写的日记与修改过的内容都会保留。继续吗？`)) return
+    void saveSnapshot(data, '清理演示数据前的自动快照').catch(() => {})
+    setData((previous) => clearDemoData(previous).data)
+    if (uncertainWeeks.length && window.confirm(`另有 ${uncertainWeeks.length} 个曾被编辑过的周带有演示痕迹，已默认为你保留。若确认是演示残留，点「确定」一并删除这些周（不会删除任何日记）；不确定请点「取消」。`)) {
+      setData((previous) => clearDemoData(previous, uncertainWeeks).data)
+    }
+    applySelectedWeek(currentKey)
+    notify('演示数据清理完成，你的真实日记已保留')
+  }
+
+  const updatePreviewEntry = (updater: (draft: WeekEntry) => void) => {
+    setDemoPreview((previous) => {
+      if (!previous) return previous
+      const draft = ensureEntry(previous.entries[selectedWeek], previous.domains)
+      updater(draft)
+      return { ...previous, entries: { ...previous.entries, [selectedWeek]: draft } }
     })
-    setSelectedWeek(currentKey)
-    notify('演示周数据已清理，你的日记已完整保留')
   }
 
   const resetRecords = () => {
@@ -341,7 +404,7 @@ export default function App() {
         <header className="topbar">
           <div className="mobile-brand"><Brand /></div>
           <div className="topbar-actions"><button className="quick-button" onClick={() => setQuickCaptureOpen(true)} aria-label="快速速记"><Plus size={17} /><span>速记</span></button><ExportMenu data={data} weekKey={selectedWeek} notify={notify} /></div>
-          <div className="week-switcher" aria-label="切换周"><button aria-label="上一周" onClick={() => setSelectedWeek(moveWeek(selectedWeek, -1))}><ChevronLeft size={19} /></button><div><CalendarDays size={16} /><span>第 {weekNumber(selectedWeek)} 周</span><small>{weekLabel(selectedWeek)}</small></div><button aria-label="下一周" disabled={selectedWeek >= currentKey} onClick={() => setSelectedWeek(moveWeek(selectedWeek, 1))}><ChevronRight size={19} /></button></div>
+          <div className="week-switcher" aria-label="切换周"><button aria-label="上一周" onClick={() => changeWeekBy(-1)}><ChevronLeft size={19} /></button><div><CalendarDays size={16} /><span>第 {weekNumber(selectedWeek)} 周</span><small>{weekLabel(selectedWeek)}</small></div><button aria-label="下一周" disabled={selectedWeek >= currentKey} onClick={() => changeWeekBy(1)}><ChevronRight size={19} /></button></div>
         </header>
         {isIOSSafari && !isStandalone && !installBannerDismissed && view === 'diary' && (
           <div className="ios-install-banner" role="note">
@@ -349,13 +412,19 @@ export default function App() {
             <button className="text-button" onClick={() => setInstallBannerDismissed(true)}>知道了</button>
           </div>
         )}
+        {demoPreview && (
+          <div className="demo-preview-banner" role="note">
+            <span>正在查看隔离演示预览（内存数据，不写入你的真实日记、指标或消费）</span>
+            <button className="text-button" onClick={() => setDemoPreview(null)}>退出演示预览</button>
+          </div>
+        )}
         <main id="main-content">
-          {view === 'diary' && <Suspense fallback={<div className="view loading-state" role="status">正在打开你的日记…</div>}><DiaryView data={data} weekKey={selectedWeek} onSave={saveDiary} onDelete={deleteDiary} onImport={importDiary} onOpenWeek={() => navigate('week')} notify={notify} /></Suspense>}
-          {view === 'week' && <WeekView data={data} weekKey={selectedWeek} entry={entry} isCurrent={selectedWeek === currentKey} onReview={openReview} onTrends={() => navigate('trends')} onClearDemo={clearDemo} onActionStatus={setActionStatus} onMissReason={setActionMissReason} onCarryAction={carryAction} onQuickCapture={() => setQuickCaptureOpen(true)} onDeleteNote={deleteNote} />}
+          {view === 'diary' && <Suspense fallback={<div className="view loading-state" role="status">正在打开你的日记…</div>}><DiaryView data={data} weekKey={selectedWeek} selectedDate={selectedDate} onSelectDate={selectDiaryDate} onDirtyChange={handleDiaryDirtyChange} onSave={saveDiary} onDelete={deleteDiary} onImport={importDiary} onOpenWeek={() => navigate('week')} notify={notify} /></Suspense>}
+          {view === 'week' && <WeekView data={demoPreview ?? data} weekKey={selectedWeek} entry={demoPreview ? ensureEntry(demoPreview.entries[selectedWeek], demoPreview.domains) : entry} isCurrent={selectedWeek === currentKey} onReview={openReview} onTrends={() => navigate('trends')} onClearDemo={demoPreview ? () => setDemoPreview(null) : clearDemo} onPreviewDemo={() => { setDemoPreview(createDemoData()); setView('week') }} uncertainDemoCount={findUncertainDemoWeeks(data).length} onActionStatus={demoPreview ? (id, status) => updatePreviewEntry((d) => { const a = d.actions.find((item) => item.id === id); if (a) a.status = status }) : setActionStatus} onMissReason={demoPreview ? (id, reason) => updatePreviewEntry((d) => { const a = d.actions.find((item) => item.id === id); if (a) a.missReason = reason }) : setActionMissReason} onCarryAction={carryAction} onQuickCapture={() => { if (demoPreview) notify('请先退出演示预览再记录速记'); else setQuickCaptureOpen(true) }} onDeleteNote={demoPreview ? () => notify('请先退出演示预览再删除速记') : deleteNote} />}
           {view === 'review' && <ReviewView data={data} weekKey={selectedWeek} entry={entry} activeDomainId={activeDomainId} onDomainChange={setActiveDomainId} onMetricChange={(domainId, metricId, value) => updateEntry((draft) => { draft.values[domainId][metricId] = value })} onReviewChange={changeReview} onOverallChange={(field: keyof OverallReview, value) => updateEntry((draft) => { draft.overall = { ...draft.overall, [field]: value } })} onActionStatus={setActionStatus} onMissReason={setActionMissReason} onCarryAction={carryAction} onUseNote={useNote} onUseCandidate={useFactCandidate} onSave={saveReview} onSaveOverall={saveOverall} onBack={() => navigate('week')} />}
-          {view === 'trends' && <Suspense fallback={<div className="view loading-state" role="status">正在整理你的周检趋势…</div>}><TrendsView data={data} onOpenWeek={(key) => { setSelectedWeek(key); navigate('week') }} onSaveGoal={saveGoal} onDeleteGoal={deleteGoal} /></Suspense>}
+          {view === 'trends' && <Suspense fallback={<div className="view loading-state" role="status">正在整理你的周检趋势…</div>}><TrendsView data={demoPreview ?? data} onOpenWeek={(key) => { applySelectedWeek(key); navigate('week') }} onSaveGoal={(goal, isNew) => { if (demoPreview) notify('请先退出演示预览再修改真实目标'); else saveGoal(goal, isNew) }} onDeleteGoal={(id) => { if (demoPreview) notify('请先退出演示预览再修改真实目标'); else deleteGoal(id) }} /></Suspense>}
           {view === 'health' && <Suspense fallback={<div className="view loading-state" role="status">正在准备苹果健康数据…</div>}><HealthView weekKey={selectedWeek} entry={entry} healthDaily={data.healthDaily ?? {}} onImportHealthDaily={importHealthDaily} onSnapshot={(health) => updateEntry((draft) => { draft.health = health })} onApply={applyHealth} notify={notify} /></Suspense>}
-          {view === 'expenses' && <Suspense fallback={<div className="view loading-state" role="status">正在整理本周消费…</div>}><ExpensesView weekKey={selectedWeek} entry={entry} diary={data.diary} settings={data.settings} onAddExpense={addExpense} onDeleteExpense={deleteExpense} onImportExpenses={importExpenses} onSettingsChange={changeSettings} notify={notify} /></Suspense>}
+          {view === 'expenses' && <Suspense fallback={<div className="view loading-state" role="status">正在整理本周消费…</div>}><ExpensesView key={selectedWeek} weekKey={selectedWeek} entry={entry} diary={data.diary} settings={data.settings} onAddExpense={addExpense} onDeleteExpense={deleteExpense} onImportExpenses={importExpenses} onSettingsChange={changeSettings} notify={notify} /></Suspense>}
           {view === 'framework' && <FrameworkView data={data} onSaveDomain={saveDomain} onDeleteDomain={deleteDomain} onImport={importData} onSettingsChange={changeSettings} onResetRecords={resetRecords} onRestoreTrash={restoreTrashItem} notify={notify} />}
         </main>
       </div>

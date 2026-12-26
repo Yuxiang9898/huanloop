@@ -1,4 +1,4 @@
-import { addDays, format } from 'date-fns'
+import { addDays, format, startOfWeek } from 'date-fns'
 import type { DiaryEntry } from '../types'
 import { mondayFromKey } from './week'
 
@@ -18,6 +18,24 @@ export type DiaryParseResult = {
 
 export function diaryWeekday(date: string) {
   return weekdayNames[new Date(`${date}T12:00:00`).getDay()]
+}
+
+export function mondayKeyForDate(date: string) {
+  return format(startOfWeek(new Date(`${date}T12:00:00`), { weekStartsOn: 1 }), 'yyyy-MM-dd')
+}
+
+export function appendUniqueBlocks(base: string, additions: string[]): string {
+  const blocks = base.trim() ? base.trim().split(/\n{2,}/).map((item) => item.trim()).filter(Boolean) : []
+  const seen = new Set(blocks)
+  additions.forEach((raw) => {
+    raw.trim().split(/\n{2,}/).map((item) => item.trim()).filter(Boolean).forEach((part) => {
+      if (!seen.has(part)) {
+        seen.add(part)
+        blocks.push(part)
+      }
+    })
+  })
+  return blocks.join('\n\n')
 }
 
 export function todayKey() {
@@ -122,7 +140,7 @@ export function parseDiaryMarkdownDetailed(text: string): DiaryParseResult {
     if (content) {
       const existing = byDate.get(current.date)
       if (existing) {
-        if (!existing.content.includes(content)) existing.content = `${existing.content}\n\n${content}`
+        existing.content = appendUniqueBlocks(existing.content, [content])
       } else {
         byDate.set(current.date, { date: current.date, content, updatedAt: new Date().toISOString() })
       }
@@ -139,7 +157,11 @@ export function parseDiaryMarkdownDetailed(text: string): DiaryParseResult {
       return
     }
     if (current) current.lines.push(rawLine)
-    else orphanLines.push({ text: rawLine, lineNumber })
+    else {
+      const trimmed = rawLine.trim()
+      if (/^#\s+回环日记/.test(trimmed) || /^>\s*导出时间[：:]/.test(trimmed)) return
+      orphanLines.push({ text: rawLine, lineNumber })
+    }
   })
 
   flushUnassigned()
@@ -154,6 +176,40 @@ export function parseDiaryMarkdownDetailed(text: string): DiaryParseResult {
 
 export function parseDiaryMarkdown(text: string): DiaryEntry[] {
   return parseDiaryMarkdownDetailed(text).entries
+}
+
+export function computeDiaryImport(
+  entries: DiaryEntry[],
+  unassigned: UnassignedDiaryChunk[],
+  assignments: Record<string, string>,
+  existingDiary: Record<string, DiaryEntry>,
+): { items: DiaryEntry[]; overwriteCount: number } {
+  const dates = new Set<string>()
+  const fileByDate = new Map<string, string>()
+  entries.forEach((entry) => {
+    dates.add(entry.date)
+    fileByDate.set(entry.date, entry.content.trim())
+  })
+
+  const chunksByDate = new Map<string, string[]>()
+  unassigned.forEach((chunk) => {
+    const date = assignments[chunk.id]
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return
+    dates.add(date)
+    const list = chunksByDate.get(date) ?? []
+    list.push(chunk.text.trim())
+    chunksByDate.set(date, list)
+  })
+
+  const nowIso = new Date().toISOString()
+  const items = [...dates].sort((a, b) => a.localeCompare(b)).map((date): DiaryEntry => {
+    const additions = [fileByDate.get(date) ?? '', ...(chunksByDate.get(date) ?? [])].filter(Boolean)
+    const content = appendUniqueBlocks(existingDiary[date]?.content ?? '', additions)
+    const changed = content !== (existingDiary[date]?.content ?? '').trim()
+    return { date, content, updatedAt: changed ? nowIso : existingDiary[date]?.updatedAt ?? nowIso }
+  })
+  const overwriteCount = items.filter((item) => Boolean(existingDiary[item.date])).length
+  return { items, overwriteCount }
 }
 
 export function createDiaryMarkdown(entries: DiaryEntry[], title = '回环日记') {

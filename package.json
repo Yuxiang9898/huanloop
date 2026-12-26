@@ -1,13 +1,14 @@
 {
   "name": "huanloop-weekly",
   "private": true,
-  "version": "4.0.0",
+  "version": "4.0.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "node tests/run-tests.mjs",
+    "test:e2e": "node tests/e2e-regression.mjs",
     "preview": "vite preview",
     "ios:sync": "npm run build && cap sync ios",
     "ios:open": "cap open ios"

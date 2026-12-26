@@ -4,7 +4,7 @@ import { BookOpenCheck, CalendarDays, ClipboardPaste, Plus, ReceiptText, Trash2,
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { addDays, format } from 'date-fns'
 import type { AppSettings, DiaryEntry, ExpenseCategory, ExpenseItem, WeekEntry } from '../types'
-import { expenseCategories, expenseDateRange, expenseDuplicateKey, inferExpenseCategory, parseDiaryExpenses } from '../lib/expenses'
+import { defaultExpenseDate, expenseCategories, expenseDateRange, expenseDuplicateKey, inferExpenseCategory, parseDiaryExpenses } from '../lib/expenses'
 import { createDiaryMarkdown, diaryEntriesForWeek } from '../lib/diary'
 import { expenseCategoryLabel, mondayFromKey, weekLabel } from '../lib/week'
 import { categoryPalette, chartTooltipStyle, forestPalette } from '../lib/palette'
@@ -32,8 +32,9 @@ export function ExpensesView({ weekKey, entry, diary, settings, onAddExpense, on
   const range = expenseDateRange(weekKey)
   const [amount, setAmount] = useState('')
   const [category, setCategory] = useState<ExpenseCategory>('food')
+  const [categoryManual, setCategoryManual] = useState(false)
   const [note, setNote] = useState('')
-  const [date, setDate] = useState(clampToday(range.min, range.max))
+  const [date, setDate] = useState(() => defaultExpenseDate(weekKey))
   const [diaryText, setDiaryText] = useState('')
   const [preview, setPreview] = useState<PreviewState | null>(null)
   const expenses = [...entry.expenses].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
@@ -82,6 +83,8 @@ export function ExpensesView({ weekKey, entry, diary, settings, onAddExpense, on
     onAddExpense({ id: `expense-${Date.now()}`, date, amount: Math.round(value * 100) / 100, category, note: note.trim(), createdAt: new Date().toISOString() })
     setAmount('')
     setNote('')
+    setCategory('food')
+    setCategoryManual(false)
   }
 
   return (
@@ -100,8 +103,8 @@ export function ExpensesView({ weekKey, entry, diary, settings, onAddExpense, on
           <form onSubmit={addExpense} className="expense-add-form">
             <label>金额<input required inputMode="decimal" type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="36.8" /></label>
             <label>日期<input required type="date" min={range.min} max={range.max} value={date} onChange={(event) => setDate(event.target.value)} /></label>
-            <label>分类<select value={category} onChange={(event) => setCategory(event.target.value as ExpenseCategory)}>{expenseCategories.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
-            <label>备注<input required maxLength={80} value={note} onChange={(event) => { setNote(event.target.value); setCategory(inferExpenseCategory(event.target.value)) }} placeholder="例如：练后蛋白饮" /></label>
+            <label>分类<select value={category} onChange={(event) => { setCategory(event.target.value as ExpenseCategory); setCategoryManual(true) }}>{expenseCategories.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+            <label>备注<input required maxLength={80} value={note} onChange={(event) => { const value = event.target.value; setNote(value); if (!categoryManual) setCategory(inferExpenseCategory(value)) }} placeholder="例如：练后蛋白饮" /></label>
             <button className="primary-button" type="submit"><Plus size={17} />保存消费</button>
           </form>
           <div className="budget-editor"><label>本周预算<input type="number" min="0" step="50" value={settings.expenseBudget} onChange={(event) => onSettingsChange({ ...settings, expenseBudget: Math.max(0, Number(event.target.value) || 0) })} /></label><span>预算用于提醒，不会阻止记录。</span></div>
@@ -154,9 +157,4 @@ export function ExpensesView({ weekKey, entry, diary, settings, onAddExpense, on
   )
 }
 
-function clampToday(min: string, max: string) {
-  const today = format(new Date(), 'yyyy-MM-dd')
-  if (today < min) return min
-  if (today > max) return max
-  return today
-}
+

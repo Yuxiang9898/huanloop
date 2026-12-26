@@ -19,6 +19,8 @@ type Props = {
   onReview: (domainId?: string) => void
   onTrends: () => void
   onClearDemo: () => void
+  onPreviewDemo: () => void
+  uncertainDemoCount: number
   onActionStatus: (actionId: string, status: ActionStatus) => void
   onMissReason: (actionId: string, reason: ActionMissReason | undefined) => void
   onCarryAction: (action: ActionItem) => void
@@ -26,7 +28,7 @@ type Props = {
   onDeleteNote: (noteId: string) => void
 }
 
-export function WeekView({ data, weekKey, entry, isCurrent, onReview, onTrends, onClearDemo, onActionStatus, onMissReason, onCarryAction, onQuickCapture, onDeleteNote }: Props) {
+export function WeekView({ data, weekKey, entry, isCurrent, onReview, onTrends, onClearDemo, onPreviewDemo, uncertainDemoCount, onActionStatus, onMissReason, onCarryAction, onQuickCapture, onDeleteNote }: Props) {
   const score = overallScore(data.domains, entry)
   const reviewed = data.domains.filter((domain) => entry.reviews[domain.id]?.done).length
   const actions = actionStats(entry)
@@ -42,7 +44,8 @@ export function WeekView({ data, weekKey, entry, isCurrent, onReview, onTrends, 
           <p className="hero-description">先检查上周留下的承诺，再看事实与状态。未完成不等于失败，它只是在提醒你重新设计下一步。</p>
           <div className="hero-actions">
             <button className="primary-button" onClick={() => onReview()}>{entry.overall.done ? '重新打开周检' : reviewed ? '继续本周周检' : '开始本周周检'}<ArrowRight size={18} /></button>
-            {(data.isDemo || Object.values(data.entries).some((item) => item.isDemo)) && <button className="text-button" onClick={onClearDemo}>清理演示周数据（保留日记）</button>}
+            {(data.isDemo || Object.values(data.entries).some((item) => item.isDemo) || uncertainDemoCount > 0) && <button className="text-button" onClick={onClearDemo}>清理演示数据</button>}
+            <button className="text-button" onClick={onPreviewDemo}>看看演示预览</button>
           </div>
           <div className="hero-footnote"><span className="pulse-dot" />建议{['周日', '周一', '周二', '周三', '周四', '周五', '周六'][data.settings.reviewDay]} {data.settings.reviewTime} 留出 10—15 分钟{!isCurrent && ' · 正在查看历史周'}</div>
         </div>

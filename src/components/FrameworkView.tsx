@@ -131,7 +131,7 @@ export function FrameworkView({ data, onSaveDomain, onDeleteDomain, onImport, on
         <div className="data-copy">
           <span className="section-index">LOCAL FIRST</span>
           <h2 id="data-title">你的记录，归你所有</h2>
-          <p>日记、周检和消费只保存在当前浏览器的 localStorage，清理浏览器数据可能丢失。建议每两周导出一次完整 JSON 备份。</p>
+          <p>日记、周检和消费主要保存在当前浏览器的 IndexedDB（并同步保留 localStorage 镜像），不上传服务器。清理浏览器网站数据仍可能丢失，建议每两周导出一次完整 JSON 备份。</p>
           <p className={backupOverdue ? 'backup-status overdue' : 'backup-status'}><ShieldCheck size={15} />{lastBackupAt ? `上次备份：${lastBackupAt.slice(0, 10)}（${daysSinceBackup} 天前）${backupOverdue ? '，建议现在备份一次' : ''}` : hasPersonalData ? '还没有导出过备份，建议今天下载一份 JSON' : '下载首次备份后，这里会显示备份时间'}</p>
         </div>
         <div className="data-actions">
@@ -161,7 +161,7 @@ export function FrameworkView({ data, onSaveDomain, onDeleteDomain, onImport, on
 
       <section className="snapshot-section" aria-labelledby="snapshot-title">
         <div className="section-heading">
-          <div><span className="section-index">LOCAL SNAPSHOTS</span><h2 id="snapshot-title">本地快照与回收站</h2><p>数据主库存放在 IndexedDB（比 localStorage 更适合长期积累），并每小时自动存一份本地快照；手动导入备份或清空记录前也会自动先存快照。最多保留最近 15 份。</p></div>
+          <div><span className="section-index">LOCAL SNAPSHOTS</span><h2 id="snapshot-title">本地快照与回收站</h2><p>每次数据变更都会实时自动保存到 IndexedDB；此外系统按小时和关键操作（导入备份、清理、清空前）留存整库快照，最多保留最近 15 份。</p></div>
           <button className="secondary-button" onClick={() => { void saveSnapshot(data, '手动快照').then(() => listSnapshots()).then((items) => { setSnapshots(items); notify('已创建一份本地快照') }).catch(() => notify('快照保存失败，请改用下载 JSON 备份')) }}><History size={16} />立即存一份快照</button>
         </div>
         <div className="snapshot-list">
@@ -170,7 +170,7 @@ export function FrameworkView({ data, onSaveDomain, onDeleteDomain, onImport, on
               <span><strong>{item.label}</strong><small>{new Date(item.createdAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · {Object.keys(item.data.diary).length} 篇日记</small></span>
               <button className="text-button" onClick={() => { if (window.confirm(`恢复到 ${new Date(item.createdAt).toLocaleString('zh-CN')} 的快照？当前状态会先自动另存一份快照。`)) { onImport(structuredClone(item.data)); notify('已恢复到所选快照') } }}><RotateCcw size={14} />恢复</button>
             </div>
-          )) : <p className="empty-inline">还没有本地快照。每次改动后系统会在后台自动保存，也可以点右上角立即创建。</p>}
+          )) : <p className="empty-inline">还没有本地快照。你的每次编辑都会自动保存到 IndexedDB；整库历史快照按小时或关键操作留存，也可以点上方「立即存一份快照」手动创建。</p>}
         </div>
 
         <div className="trash-block">

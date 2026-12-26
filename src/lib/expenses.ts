@@ -61,3 +61,12 @@ export function expenseDateRange(weekKey: string) {
 export function expenseDuplicateKey(item: Pick<ExpenseItem, 'date' | 'amount' | 'note'>) {
   return `${item.date}-${item.amount}-${item.note}`
 }
+
+export function clampDateToRange(date: string, min: string, max: string) {
+  return date >= min && date <= max ? date : min
+}
+
+export function defaultExpenseDate(weekKey: string) {
+  const range = expenseDateRange(weekKey)
+  return clampDateToRange(format(new Date(), 'yyyy-MM-dd'), range.min, range.max)
+}

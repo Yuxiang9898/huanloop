@@ -161,25 +161,48 @@ export function createDemoData(): AppData {
     entry.isDemo = true
     entries[key] = entry
   }
-  const goals: FutureGoal[] = [
-    { id: 'goal-sleep-demo', title: '平均睡眠达到 7.5 小时', metric: 'sleep', target: 7.5, unit: '小时', deadline: weekKeyFor(addWeeks(now, 8)), createdAt: new Date().toISOString() },
-    { id: 'goal-training-demo', title: '每周力量训练稳定 3 次', metric: 'strength', target: 3, unit: '次', deadline: weekKeyFor(addWeeks(now, 4)), createdAt: new Date().toISOString() },
-  ]
-  const diaryDate = (day: number) => format(addDays(now, day), 'yyyy-MM-dd')
-  const diary: Record<string, DiaryEntry> = {
-    [diaryDate(1)]: {
-      date: diaryDate(1),
-      content: '今天把轨迹超时问题重新收敛到两个变量：查询路径和索引。午餐 36.8 元，练后蛋白饮 ¥18.4。',
-      updatedAt: `${weekKeyFor(now)}T10:30:00.000Z`,
-    },
-    [diaryDate(3)]: {
-      date: diaryDate(3),
-      content: '夜间醒了三次，醒来后看了手机。先记录事实，周日再判断是不是工作边界的问题。地铁与共享单车 24 元。',
-      updatedAt: `${weekKeyFor(now)}T13:20:00.000Z`,
-    },
-  }
+  const goals = createDemoGoals(now)
+  const diary = createDemoDiary(weekKeyFor(now))
   return { schemaVersion: 4, domains, entries, diary, settings: { ...defaultSettings }, goals, isDemo: true, healthDaily: {}, trash: [] }
 }
+
+export const DEMO_GOAL_IDS = ['goal-sleep-demo', 'goal-training-demo']
+export const DEMO_DIARY_TEXTS = [
+  '今天把轨迹超时问题重新收敛到两个变量：查询路径和索引。午餐 36.8 元，练后蛋白饮 ¥18.4。',
+  '夜间醒了三次，醒来后看了手机。先记录事实，周日再判断是不是工作边界的问题。地铁与共享单车 24 元。',
+]
+
+export function createDemoGoals(now: Date): FutureGoal[] {
+  return [
+    { id: DEMO_GOAL_IDS[0], title: '平均睡眠达到 7.5 小时', metric: 'sleep', target: 7.5, unit: '小时', deadline: weekKeyFor(addWeeks(now, 8)), createdAt: new Date().toISOString() },
+    { id: DEMO_GOAL_IDS[1], title: '每周力量训练稳定 3 次', metric: 'strength', target: 3, unit: '次', deadline: weekKeyFor(addWeeks(now, 4)), createdAt: new Date().toISOString() },
+  ]
+}
+
+export function createDemoDiary(weekKey: string): Record<string, DiaryEntry> {
+  const now = mondayFromKey(weekKey)
+  const diaryDate = (day: number) => format(addDays(now, day), 'yyyy-MM-dd')
+  return {
+    [diaryDate(1)]: { date: diaryDate(1), content: DEMO_DIARY_TEXTS[0], updatedAt: `${weekKey}T10:30:00.000Z` },
+    [diaryDate(3)]: { date: diaryDate(3), content: DEMO_DIARY_TEXTS[1], updatedAt: `${weekKey}T13:20:00.000Z` },
+  }
+}
+
+export function createBlankAppData(domains?: Domain[]): AppData {
+  return {
+    schemaVersion: 4,
+    domains: structuredClone(domains ?? defaultDomains),
+    entries: {},
+    diary: {},
+    settings: { ...defaultSettings },
+    goals: [],
+    isDemo: false,
+    healthDaily: {},
+    trash: [],
+  }
+}
+
+
 
 export function expenseCategoryLabel(category: ExpenseItem['category']) {
   return { food: '餐饮', transport: '交通', social: '社交', health: '健康', home: '居住', shopping: '购物', work: '工作学习', other: '其他' }[category]

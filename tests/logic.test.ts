@@ -3,9 +3,11 @@ import { resolve } from 'node:path'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { DiaryEntry, HealthSnapshot } from '../src/types.ts'
-import { matchDateHeading, parseDiaryMarkdownDetailed } from '../src/lib/diary.ts'
+import { appendUniqueBlocks, computeDiaryImport, createDiaryMarkdown, matchDateHeading, mondayKeyForDate, parseDiaryMarkdownDetailed } from '../src/lib/diary.ts'
 import { extractDayLifestyle, summarizeLifestyleWeek } from '../src/lib/lifestyle.ts'
-import { parseDiaryExpenses } from '../src/lib/expenses.ts'
+import { defaultExpenseDate, expenseDateRange, parseDiaryExpenses } from '../src/lib/expenses.ts'
+import { createBlankAppData, createDemoData, DEMO_DIARY_TEXTS } from '../src/lib/week.ts'
+import { clearDemoData, findUncertainDemoWeeks, migrateLegacyDemoData } from '../src/lib/demo-cleanup.ts'
 import { extractWeekCandidates } from '../src/lib/candidates.ts'
 import { mergeDailyHealthRecords, parseAppleHealthXmlText, parseHealthShortcutText, summarizeWeekHealthExtras } from '../src/lib/health-import.ts'
 import { buildMonthlySummary, computeInsights } from '../src/lib/insights.ts'
@@ -238,4 +240,101 @@ test('本地关联洞察有样本护栏，月度汇总归因与导出文本', ()
   const monthly = buildMonthlySummary(data, '2026-12')
   assert.equal(monthly.alcohol, 6)
   assert.equal(monthly.sleepDaysCount, 12)
+})
+
+test('导出全部 → 再导入：0 条未归属、正文与日期一致且幂等不叠字', () => {
+  const original: DiaryEntry[] = [
+    { date: '2026-12-21', content: '第一段事实。\n\n第二段：正文里写 # 回环日记 与 > 导出时间：2026-01-01 也不能被删。', updatedAt: '2026-12-21T20:00:00.000Z' },
+    { date: '2026-12-22', content: '普通第二天记录。', updatedAt: '2026-12-22T20:00:00.000Z' },
+  ]
+  const md = createDiaryMarkdown(original, '回环日记 · 全部')
+  const parsed = parseDiaryMarkdownDetailed(md)
+  assert.equal(parsed.unassigned.length, 0, '导出文件前言不产生未归属内容')
+  assert.equal(parsed.entries.length, 2)
+  assert.deepEqual(parsed.entries.map((e) => ({ date: e.date, content: e.content })), original.map((e) => ({ date: e.date, content: e.content })), '正文内部同名文本保留且内容一致')
+
+  const existing = Object.fromEntries(original.map((e) => [e.date, { ...e }]))
+  const first = computeDiaryImport(parsed.entries, parsed.unassigned, {}, existing)
+  const second = computeDiaryImport(parsed.entries, parsed.unassigned, {}, Object.fromEntries(first.items.map((e) => [e.date, e])))
+  assert.equal(first.overwriteCount, 2, '两天都已在已有日记中，overwriteCount=2')
+  assert.deepEqual(first.items.map((e) => e.content), original.map((e) => e.content))
+  assert.deepEqual(second.items.map((e) => e.content), original.map((e) => e.content), '重复往返导入不重复叠字')
+})
+
+test('未归属段落指定已有日期：原正文在前、文件正文与多段未归属稳定追加且不重复', () => {
+  const existing = {
+    '2026-12-22': { date: '2026-12-22', content: '用户原有的正文绝不能丢', updatedAt: '2026-12-22T08:00:00.000Z' },
+  }
+  const entries: DiaryEntry[] = [{ date: '2026-12-22', content: '文件里的当日正文', updatedAt: '2026-12-22T09:00:00.000Z' }]
+  const chunks = [
+    { id: 'u1', text: '第一段未归属内容', lineNumber: 1 },
+    { id: 'u2', text: '第二段未归属内容', lineNumber: 5 },
+  ]
+  const result = computeDiaryImport(entries, chunks, { u1: '2026-12-22', u2: '2026-12-22' }, existing)
+  assert.equal(result.items.length, 1)
+  assert.equal(result.overwriteCount, 1, '仅由未归属指定到已有日期也计入 overwriteCount')
+  assert.equal(result.items[0].content, '用户原有的正文绝不能丢\n\n文件里的当日正文\n\n第一段未归属内容\n\n第二段未归属内容')
+
+  const onlyChunk = computeDiaryImport([], chunks, { u1: '2026-12-22' }, existing)
+  assert.equal(onlyChunk.overwriteCount, 1)
+  assert.equal(onlyChunk.items[0].content, '用户原有的正文绝不能丢\n\n第一段未归属内容')
+  assert.equal(appendUniqueBlocks('原文A\n\n原文B', ['原文B', '原文C']), '原文A\n\n原文B\n\n原文C')
+})
+
+test('同文件重复日期段落合并不重复不丢段', () => {
+  const parsed = parseDiaryMarkdownDetailed('2026-12-21\n第一段。\n\n## 2026-12-21\n第二段补充。\n\n## 2026-12-21\n第一段。')
+  assert.equal(parsed.entries.length, 1)
+  assert.equal(parsed.entries[0].content, '第一段。\n\n第二段补充。')
+})
+
+test('演示数据隔离、安全清理迁移与老用户保护', () => {
+  const blank = createBlankAppData()
+  assert.equal(blank.diary && Object.keys(blank.diary).length, 0, '新用户初始真实日记为空')
+  assert.equal(Object.keys(blank.entries).length, 0)
+  assert.equal(blank.goals.length, 0)
+
+  const legacy = createDemoData()
+  // 模拟用户在某演示周自己写了一篇真实日记，并修改了其中一天的演示日记
+  const weekKey = mondayKeyForDate(Object.keys(legacy.diary)[0])
+  const userDiaryDate = Object.values(legacy.diary)[0].date
+  legacy.diary[userDiaryDate] = { date: userDiaryDate, content: '用户自己修改后的日记内容', updatedAt: '2026-12-26T12:00:00' }
+  legacy.diary['2026-12-26'] = { date: '2026-12-26', content: '用户今天亲手写的全新日记 55 元午餐', updatedAt: '2026-12-26T12:30:00' }
+  const demoWeekKey = Object.keys(legacy.entries)[1]
+  legacy.entries[demoWeekKey] = { ...legacy.entries[demoWeekKey], isDemo: false } // 模拟编辑过指标的演示周残留
+  legacy.isDemo = false // 真实 App 的 updateEntry 在编辑该周时会同时把顶层 isDemo 置 false
+
+  const migrated = migrateLegacyDemoData(legacy)
+  assert.equal(migrated.changed, true)
+  const cleaned = migrated.data
+  assert(!Object.values(cleaned.entries).some((e) => e.isDemo), '带 isDemo 标记的演示周被清除')
+  assert.equal(Object.values(cleaned.diary).filter((d) => DEMO_DIARY_TEXTS.includes(d.content.trim())).length, 0, '逐字未改的演示日记被清除')
+  assert.equal(cleaned.diary[userDiaryDate].content, '用户自己修改后的日记内容', '被用户改过的演示日记绝不被误删')
+  assert(cleaned.diary['2026-12-26'].content.includes('55 元午餐'), '用户同周真实日记保留')
+  assert(!cleaned.goals.some((g) => g.id === 'goal-sleep-demo' || g.id === 'goal-training-demo'), '演示目标被清除')
+  assert(migrated.uncertainWeeks.includes(demoWeekKey), '被改过的演示周被识别为不确定残留，不擅自删除')
+
+  // 用户明确确认后才清不确定周，且不删当天日记
+  const confirmed = clearDemoData(cleaned, migrated.uncertainWeeks)
+  assert(!confirmed.data.entries[demoWeekKey], '确认后清除不确定周')
+  assert(confirmed.data.diary['2026-12-26'], '清不确定周也不删用户日记')
+  assert(findUncertainDemoWeeks(confirmed.data).length === 0)
+
+  // 清理后统计与消费提取不含演示数据，但保留用户真实数据
+  assert(!Object.values(cleaned.entries).some((e) => e.isDemo))
+  const weekExpenses = parseDiaryExpenses(createDiaryMarkdown(Object.values(cleaned.diary)), weekKey)
+  assert(weekExpenses.items.every((item) => item.amount !== 24 || !item.note.includes('地铁与共享单车')), '演示交通 24 元不再进入消费提取')
+  assert(weekExpenses.items.some((item) => item.note.includes('55 元午餐') || item.amount === 55), '用户真实消费仍能被正常提取')
+})
+
+test('消费默认日期钳制与日期所属周一计算', () => {
+  const monday = mondayKeyForDate('2026-12-23')
+  assert.equal(monday, '2026-12-21')
+  const pastWeekDate = defaultExpenseDate('2026-12-14')
+  assert.ok(pastWeekDate >= '2026-12-14' && pastWeekDate <= '2026-12-20')
+  assert.equal(pastWeekDate, '2026-12-14', '非本周默认取该周周一')
+  const localToday = new Date()
+  const localTodayKey = `${localToday.getFullYear()}-${String(localToday.getMonth() + 1).padStart(2, '0')}-${String(localToday.getDate()).padStart(2, '0')}`
+  const thisWeek = mondayKeyForDate(localTodayKey)
+  assert.equal(defaultExpenseDate(thisWeek), localTodayKey)
+  assert.deepEqual(expenseDateRange(thisWeek).min, thisWeek)
 })

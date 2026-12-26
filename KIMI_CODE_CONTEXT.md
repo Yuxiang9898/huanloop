@@ -13,12 +13,23 @@
 - 日记是原始事实，周检是对事实的整理。
 - 不做泛泛的打卡页面；每次周检都要回答：行动兑现了什么、哪里卡住、下周只改哪一件事。
 - 语气不惩罚用户。未完成不等于失败，可以主动暂停，也可以结转到下周。
-- 本地优先。日记、周检、消费、健康摘要都保存在浏览器 localStorage；不上传服务器。
+- 本地优先。日记、周检、消费、健康摘要保存在浏览器本地（IndexedDB 主库 `huanloop-db` + localStorage 镜像）；不上传服务器。
 - 不做假的 Kimi 连接。当前 App 不能读取用户与 Kimi 的历史聊天或个人记忆，只能由用户主动导入 Markdown／复制内容。
 
 ## 2. 当前已完成版本
 
-当前版本：4.0.0（iPhone PWA 优先版）
+当前版本：4.0.1（2026-12-26 线上 Bug 修复版）
+
+> v4.0.1 修复记录（保持 iPhone PWA 窄列壳、森林配色与功能定位不变）：
+> - 日记草稿安全：草稿提升到 `DiaryView` 受控状态，`DiaryEditor` 只以 `key={selectedDate}` 在切日期时重置；快速记一句/晚间收口通过 `appendUniqueBlocks` 同时合并进当前草稿与已存正文；dirty 时切日期、切底部 Tab（`App.tsx` `diaryDirtyRef` + `navigate` 守卫）、点写今天的日记、顶栏切周统一弹 `有未保存修改，离开将丢失，确定继续吗？`，并加 `beforeunload` 保护。
+> - 周-日期口径一致：`selectedDate` 提升到 `App.tsx` 与 `selectedWeek` 联动；顶栏切周时 `selectedDate` 不在新周则取今天或该周周一；日记内切日期跨周时自动同步 `selectedWeek`。
+> - 导入不覆盖旧正文：新增 `src/lib/diary.ts` `computeDiaryImport`（纯函数，返回 `items` 与 `overwriteCount`），同日按「已有正文 → 文件正文 → 按序未归属段」段落级去重追加；`overwriteCount` 与行内提示统一基于最终合并项在 `data.diary` 是否已存在计算。
+> - 导出往返零未归属：解析首个日期标题前的前言区时忽略 `# 回环日记...` 和 `> 导出时间：...` 行（正文内部同名文本不忽略）。
+> - 演示数据零污染与隔离预览：新用户默认用 `createBlankAppData()` 起步（真实 `entries`/`diary`/`goals` 全空，不再预写演示日记/指标/消费）；演示内容只在用户点「看看演示预览」时以内存 `demoPreview` 隔离展示（不写入 `useWeeklyStore` 持久化），带琥珀色横幅可退出。清理/迁移逻辑在 `src/lib/demo-cleanup.ts`：只自动清 `isDemo` 周或高特征确认未改演示周、逐字等于 `DEMO_DIARY_TEXTS` 的演示日记、`DEMO_GOAL_IDS` 目标；无法 100% 确认的已编辑演示周由 `findUncertainDemoWeeks` 识别并保留，UI 二次确认后才删周（永不删日记）。老用户启动一次性迁移（flag `huanloop-demo-cleanup-v1`）前先调 `saveSnapshot` 存快照。
+> - 消费切周与分类：`App.tsx` 给 `ExpensesView` 加 `key={selectedWeek}`（切周重挂载即重算 `defaultExpenseDate` 钳制范围并清空 `preview`）；分类加 `categoryManual` 标记，手动选分类后备注不再覆盖，保存新一笔后重置自动归类。
+> - 文案：导出日历 toast 按 `settings.reviewDay` 显示星期；框架页存储文案改为 IndexedDB 主库 + localStorage 镜像，快照说明区分「实时自动保存」与「按小时/关键操作快照」。
+> - PWA 离线：`vite.config.ts` 开启 `build.manifest: 'manifest.json'`，`public/sw.js` 升 `huanloop-v7`，install 预缓存 `./`、`./index.html` 与 Vite manifest 内全部打包 JS/CSS（含懒加载分包）；导航 network-first 失败兜底 `caches.match('./', { ignoreVary: true })`（ignoreVary 必须加，否则预缓存字符串 URL 与带 Origin/Vary 的模块请求匹配不上导致离线 JS 不加载），所有 `cache.put` 写入均纳入 `event.waitUntil` 且只缓存同源 `response.ok`。
+> - 测试：`tests/logic.test.ts` 扩到 15 个用例（原有 10 个全保留）；新增可重复执行的 `tests/e2e-regression.mjs`（`npm run test:e2e`，环境变量 `BASE_URL` 可指向本地预览或线上地址，`PLAYWRIGHT_CORE_PATH` / `CHROME_PATH` 可指定依赖路径），覆盖草稿合并与脏确认、孤儿导入合并、导出往返、演示迁移与快照、消费切周与分类、离线断网刷新与懒加载。
 
 > v4 重要变化（用户 2026-12-26 决策）：
 > - 产品形态收敛为 **仅支持 iPhone 上的 PWA 网页版**，放弃电脑端独立布局与电脑-手机跨端同步（移动壳 `.mobile-pwa-shell` 居中窄列、底部 7 项导航常驻，无桌面侧栏）。
@@ -46,7 +57,7 @@
    - 支持导入 `.md` / `.markdown` / `.txt`；上传图片明确提示只支持文本 Markdown，不做假 OCR。
    - 宽松日期识别（`src/lib/diary.ts` 的 `matchDateHeading` / `parseDiaryMarkdownDetailed`）：支持 `-`、`/`、`.`、`年月日`、不补零月日、全角数字与标点、`【】`/`[]`/加粗/列表/`Day` 装饰，不强制 `##` 标题；正文里的日期提及不误判。
    - 自动剥离 YAML frontmatter；无日期前置文字进入「有未归属内容」预览，可手动选归属日期并入。
-   - 同一文件内同日内容合并；重复导入同一天时用新内容更新。
+   - 同一文件内同日内容段落级去重合并；重复导入同一天时在原正文后追加未重复段落，不覆盖旧正文。
    - 支持导出本周日记和全部日记。
 
 2. 本周 Week
