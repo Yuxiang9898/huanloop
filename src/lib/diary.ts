@@ -49,8 +49,21 @@ function toHalfWidth(text: string) {
 
 }
 
-const datePattern = /(\d{4})\s*[-./年]\s*(\d{1,2})\s*[-./月]\s*(\d{1,2})\s*日?/
+const fullYearDatePattern = /(\d{4})\s*[-./年]\s*(\d{1,2})\s*[-./月]\s*(\d{1,2})\s*(?:日|号)?/
+const monthDayNumPattern = /(?<![\d/.-])(\d{1,2})[-/.](\d{1,2})(?![\d/.-])/
+const monthDayCnPattern = /(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*(?:日|号)?(?!\d)/
+const weekdayPattern = /(?:星期[一二三四五六日天]|周[一二三四五六日天])/g
 const decorationPattern = /[\][\s#>*_~`\-+=—–【】《》〈〉「」『』（）(){}〔〕·•,，、|:：/\\]+/g
+
+export type DiaryParseOptions = {
+  defaultYear?: number
+  today?: Date
+}
+
+export function inferYearFromFilename(filename: string): number | undefined {
+  const match = /(19\d{2}|20\d{2})/.exec(filename)
+  return match ? Number(match[1]) : undefined
+}
 
 function isValidDateParts(year: number, month: number, day: number) {
   if (month < 1 || month > 12 || day < 1 || day > 31) return false
@@ -71,37 +84,70 @@ export type DateHeadingMatch = {
   remainder: string
 }
 
-export function matchDateHeading(rawLine: string): DateHeadingMatch | null {
+function resolveInferredYear(month: number, day: number, options?: DiaryParseOptions) {
+  const today = options?.today ?? new Date()
+  const baseYear = options?.defaultYear ?? today.getFullYear()
+  const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+  const candidateMidnight = new Date(baseYear, month - 1, day).getTime()
+  return candidateMidnight - todayMidnight > 7 * 24 * 60 * 60 * 1000 ? baseYear - 1 : baseYear
+}
+
+export function matchDateHeading(rawLine: string, options?: DiaryParseOptions): DateHeadingMatch | null {
   const line = toHalfWidth(rawLine.trim())
   if (!line || line.length > 64) return null
-  const match = datePattern.exec(line)
-  if (!match || match.index === undefined) return null
-  const year = Number(match[1])
-  const month = Number(match[2])
-  const day = Number(match[3])
-  if (!isValidDateParts(year, month, day)) return null
 
-  const before = line.slice(0, match.index)
-  const after = line.slice(match.index + match[0].length)
-  const beforeCore = stripLineLabel(before)
+  const fullMatch = fullYearDatePattern.exec(line)
+  if (fullMatch && fullMatch.index !== undefined) {
+    const year = Number(fullMatch[1])
+    const month = Number(fullMatch[2])
+    const day = Number(fullMatch[3])
+    if (!isValidDateParts(year, month, day)) return null
+    const before = line.slice(0, fullMatch.index)
+    const after = line.slice(fullMatch.index + fullMatch[0].length)
+    const beforeCore = stripLineLabel(before)
+    if (beforeCore.length > 0) return null
+
+    const afterNoWeekday = after.replace(weekdayPattern, '')
+    const afterCore = stripLineDecoration(afterNoWeekday)
+    if (afterCore.length > 8 && line.length > 28) return null
+
+    const remainder = afterNoWeekday
+      .replace(/^[\s*_#【】[\]（）()《》:：\-—]+/, '')
+      .replace(/[\s*_#【】[\]（）()《》:：\-—]+$/, '')
+      .trim()
+
+    return {
+      date: `${String(year)}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+      remainder,
+    }
+  }
+
+  const numMatch = monthDayNumPattern.exec(line)
+  const cnMatch = monthDayCnPattern.exec(line)
+  const mdMatch = numMatch && cnMatch ? (numMatch.index <= cnMatch.index ? numMatch : cnMatch) : (numMatch ?? cnMatch)
+  if (!mdMatch || mdMatch.index === undefined) return null
+
+  const month = Number(mdMatch[1])
+  const day = Number(mdMatch[2])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null
+
+  const beforeCore = stripLineLabel(line.slice(0, mdMatch.index))
   if (beforeCore.length > 0) return null
 
-  const afterNoWeekday = after.replace(/(?:周[一二三四五六日天]|星期[一二三四五六日天]?)/g, '')
-  const afterCore = stripLineDecoration(afterNoWeekday)
-  if (afterCore.length > 8 && line.length > 28) return null
+  const after = line.slice(mdMatch.index + mdMatch[0].length)
+  const afterCore = stripLineDecoration(after.replace(weekdayPattern, ''))
+  if (afterCore.length !== 0) return null
 
-  const remainder = afterNoWeekday
-    .replace(/^[\s*_#【】[\]（）()《》:：\-—]+/, '')
-    .replace(/[\s*_#【】[\]（）()《》:：\-—]+$/, '')
-    .trim()
+  const year = resolveInferredYear(month, day, options)
+  if (!isValidDateParts(year, month, day)) return null
 
   return {
-    date: `${match[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
-    remainder,
+    date: `${String(year)}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+    remainder: '',
   }
 }
 
-export function parseDiaryMarkdownDetailed(text: string): DiaryParseResult {
+export function parseDiaryMarkdownDetailed(text: string, options?: DiaryParseOptions): DiaryParseResult {
   const normalizedText = text.replace(/^\uFEFF/, '')
   const rawLines = normalizedText.split(/\r?\n/)
   let startIndex = 0
@@ -149,7 +195,7 @@ export function parseDiaryMarkdownDetailed(text: string): DiaryParseResult {
 
   rawLines.slice(startIndex).forEach((rawLine, offset) => {
     const lineNumber = startIndex + offset + 1
-    const heading = matchDateHeading(rawLine)
+    const heading = matchDateHeading(rawLine, options)
     if (heading) {
       if (!current && orphanLines.length) flushUnassigned()
       flushCurrent()

@@ -208,6 +208,20 @@ try {
     await page.waitForTimeout(300)
     const after = (await readStore(page)).diary
     assert(Object.keys(before).every((k) => after[k] && after[k].content === before[k].content), '导出全部 → 再导入后每一天正文与导出前完全一致，无叠字')
+
+    // 真实文件 2026-12日记.md 的 **12.01周二** 无年份月日标题导入
+    const yearlessFile = path.join(tmpDir, '2026-12日记.md')
+    fs.writeFileSync(yearlessFile, '**12.01周二**\n12月1日的正文内容\n\n**12.02周三**\n12月2日的正文内容', 'utf-8')
+    await page.locator('input[type="file"][accept*=".md"]').first().setInputFiles(yearlessFile)
+    await page.locator('.diary-import-panel').waitFor({ state: 'visible' })
+    const yearlessSummary = await page.locator('.import-summary').innerText()
+    const unassignedCount = await page.locator('.unassigned-block').count()
+    assert(yearlessSummary.includes('文件识别到 2 天') && yearlessSummary.includes('2026-12-01 — 2026-12-02') && unassignedCount === 0, `文件名 2026-12日记.md 导入识别 2 天 0 未归属：${yearlessSummary}`)
+    await page.getByRole('button', { name: /确认导入 .* 篇日记/ }).click()
+    await page.waitForTimeout(300)
+    const yearlessStore = await readStore(page)
+    assert(yearlessStore.diary['2026-12-01']?.content.includes('12月1日的正文内容') && yearlessStore.diary['2026-12-02']?.content.includes('12月2日的正文内容'), '2026-12-01 与 2026-12-02 日记正文已入库')
+    assert(!yearlessStore.diary['2026-12-01'].content.includes('周二') && !yearlessStore.diary['2026-12-01'].content.includes('**') && !yearlessStore.diary['2026-12-01'].content.includes('12.01'), '正文不含标题、星期或星号残留')
     await context.close()
   }
 

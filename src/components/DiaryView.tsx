@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, CalendarDays, Compass, Download, FileUp, MoonStar, PenLine, Plus, Trash2, TriangleAlert } from 'lucide-react'
 import { addDays, format } from 'date-fns'
 import type { AppData, DiaryEntry } from '../types'
-import { appendUniqueBlocks, computeDiaryImport, createDiaryMarkdown, diaryEntriesForWeek, diaryStats, diaryWeekday, parseDiaryMarkdownDetailed, todayKey } from '../lib/diary'
+import { appendUniqueBlocks, computeDiaryImport, createDiaryMarkdown, diaryEntriesForWeek, diaryStats, diaryWeekday, inferYearFromFilename, parseDiaryMarkdownDetailed, todayKey } from '../lib/diary'
 import type { UnassignedDiaryChunk } from '../lib/diary'
 import { ensureEntry, weekLabel } from '../lib/week'
 
@@ -118,7 +118,7 @@ export function DiaryView({ data, weekKey, selectedDate, onSelectDate, onDirtyCh
       notify('目前只支持文本 Markdown（.md／.markdown）或 .txt 文件')
       return
     }
-    const result = parseDiaryMarkdownDetailed(await file.text())
+    const result = parseDiaryMarkdownDetailed(await file.text(), { defaultYear: inferYearFromFilename(file.name) ?? new Date().getFullYear(), today: new Date() })
     if (!result.entries.length && !result.unassigned.length) {
       notify('文件里没有可识别的日记正文或日期内容')
       return
@@ -266,7 +266,7 @@ export function DiaryView({ data, weekKey, selectedDate, onSelectDate, onDirtyCh
           <section className="diary-tool-card">
             <div className="section-heading compact"><div><span className="section-index">IMPORT / EXPORT</span><h2>Markdown 进出</h2></div></div>
             <p>支持宽松日期格式：<code>2026-12-18</code>、<code>2026.12.18</code>、<code>2026/12/18</code>、<code>2026年12月18日</code>、全角数字，以及 <code>【】</code>、<code>**加粗**</code>、<code>- 列表</code>、<code>Day </code> 等装饰；不强制 <code>##</code> 标题，可带或不带星期。</p>
-            <p>自动忽略 YAML frontmatter 和本应用导出的文件标题／导出时间行；没有日期的前置文字会在预览中标为「未归属内容」供你手动指定日期；同日重复内容按段落去重追加，不会覆盖你已有的正文。仅支持 .md／.markdown／.txt 文本，暂不支持图片 OCR。</p>
+            <p>也支持 <code>**12.01周二**</code>、<code>12月1日</code>、<code>12-01</code> 等无年份月日标题：年份优先取文件名（如 <code>2026-12日记.md</code> 取 2026），否则取当前年并按跨年规则校正。自动忽略 YAML frontmatter 和本应用导出的前言行；同日重复内容按段落去重追加，不覆盖已有正文。仅支持文本，暂不支持图片 OCR。</p>
             <div className="diary-tool-actions">
               <button className="secondary-button" onClick={() => fileInputRef.current?.click()}><FileUp size={16} />选择 .md／.txt 文件</button>
               <button className="secondary-button" onClick={exportWeek}><Download size={16} />导出本周</button>

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { DiaryEntry, HealthSnapshot } from '../src/types.ts'
-import { appendUniqueBlocks, computeDiaryImport, createDiaryMarkdown, matchDateHeading, mondayKeyForDate, parseDiaryMarkdownDetailed } from '../src/lib/diary.ts'
+import { appendUniqueBlocks, computeDiaryImport, createDiaryMarkdown, inferYearFromFilename, matchDateHeading, mondayKeyForDate, parseDiaryMarkdownDetailed } from '../src/lib/diary.ts'
 import { extractDayLifestyle, summarizeLifestyleWeek } from '../src/lib/lifestyle.ts'
 import { defaultExpenseDate, expenseDateRange, parseDiaryExpenses } from '../src/lib/expenses.ts'
 import { createBlankAppData, createDemoData, DEMO_DIARY_TEXTS } from '../src/lib/week.ts'
@@ -337,4 +337,91 @@ test('消费默认日期钳制与日期所属周一计算', () => {
   const thisWeek = mondayKeyForDate(localTodayKey)
   assert.equal(defaultExpenseDate(thisWeek), localTodayKey)
   assert.deepEqual(expenseDateRange(thisWeek).min, thisWeek)
+})
+
+
+test('无年份月日标题 **12.01周二** 在 defaultYear=2026 下精确识别且无残留', () => {
+  const text = '**12.01周二**\n12月1日的正文内容\n\n**12.02周三**\n12月2日的正文内容'
+  const result = parseDiaryMarkdownDetailed(text, { defaultYear: 2026, today: new Date(2026, 11, 20) })
+  assert.equal(result.entries.length, 2)
+  assert.deepEqual(result.entries.map((e) => e.date), ['2026-12-01', '2026-12-02'])
+  assert.equal(result.unassigned.length, 0)
+  assert.equal(result.entries[0].content, '12月1日的正文内容')
+  assert.equal(result.entries[1].content, '12月2日的正文内容')
+  assert(!result.entries[0].content.includes('12.01') && !result.entries[0].content.includes('周二') && !result.entries[0].content.includes('**'))
+})
+
+test('文件名 2026-12日记.md 提取年份与跨年推断、显式年份优先', () => {
+  assert.equal(inferYearFromFilename('2026-12日记.md'), 2026)
+  assert.equal(inferYearFromFilename('我的日记.md'), undefined)
+  const fileText = '**12.01周二**\n12月1日的正文内容\n\n**12.02周三**\n12月2日的正文内容'
+  const defaultYear = inferYearFromFilename('2026-12日记.md') ?? new Date().getFullYear()
+  const parsed = parseDiaryMarkdownDetailed(fileText, { defaultYear })
+  assert.equal(defaultYear, 2026)
+  assert.deepEqual(parsed.entries.map((e) => e.date), ['2026-12-01', '2026-12-02'])
+
+  // 次年 1 月初补导去年 12 月日记（无年份）→ 年份减 1；显式年份优先于 defaultYear
+  const crossYear = parseDiaryMarkdownDetailed('**12.25周六**\n去年圣诞记录\n\n2025-11-30\n显式年份记录\n', { defaultYear: 2027, today: new Date(2027, 0, 3) })
+  assert.deepEqual(crossYear.entries.map((e) => e.date), ['2025-11-30', '2026-12-25'])
+  assert.equal(crossYear.unassigned.length, 0)
+
+  // 文件名没有年份时默认用本地当前年
+  const noYearFile = inferYearFromFilename('日记备份.md') ?? 2026
+  const fallback = parseDiaryMarkdownDetailed('12月05日\n正文', { defaultYear: noYearFile, today: new Date(2026, 11, 20) })
+  assert.equal(fallback.entries[0].date, '2026-12-05')
+})
+
+test('无年份标题格式集合与星期剔除（日记/Day 标签、周天、号、不补零）', () => {
+  const cases: [string, string][] = [
+    ['**12.01周二**', '2026-12-01'],
+    ['12.01 星期二', '2026-12-01'],
+    ['12.01', '2026-12-01'],
+    ['**12月1日 周二**', '2026-12-01'],
+    ['12月1日', '2026-12-01'],
+    ['12月1号', '2026-12-01'],
+    ['12-01', '2026-12-01'],
+    ['12/01', '2026-12-01'],
+    ['日记 12.02 周天', '2026-12-02'],
+    ['Day 12.03 星期日', '2026-12-03'],
+    ['- 【12.4】周日', '2026-12-04'],
+  ]
+  cases.forEach(([line, expected]) => {
+    const hit = matchDateHeading(line, { defaultYear: 2026, today: new Date(2026, 11, 20) })
+    assert.equal(hit?.date, expected, `应识别无年份标题：${line}`)
+    assert.equal(hit?.remainder, '', '标题行不残留星期或装饰进正文')
+  })
+
+  // 闰年与大小月校验
+  assert.equal(matchDateHeading('**2024-02-29**')?.date, '2024-02-29', '闰年 2 月 29 合法')
+  assert.equal(matchDateHeading('**2026-02-29**', { defaultYear: 2026 }), null, '非闰年 2 月 29 非法')
+})
+
+test('防误判：正文日期提及、长句后缀与非法月日不当标题', () => {
+  assert.equal(matchDateHeading('今天聊到 12.05 的排期问题', { defaultYear: 2026 }), null)
+  assert.equal(matchDateHeading('我们约在12.01见面讨论需求', { defaultYear: 2026 }), null)
+  assert.equal(matchDateHeading('12.01 今天要开一个很长的需求评审会议讨论季度排期', { defaultYear: 2026 }), null)
+  assert.equal(matchDateHeading('**13.01**', { defaultYear: 2026 }), null)
+  assert.equal(matchDateHeading('02.30', { defaultYear: 2026 }), null)
+  assert.equal(matchDateHeading('**2026-02-30**'), null)
+  assert.equal(matchDateHeading('**2026-13-01**'), null)
+
+  // 放入上下文：正文行保留在前一篇正文里，不拆篇、不丢失；非法标题行不被当成日记日期
+  const text = [
+    '2026-12-01',
+    '早上正常记录。',
+    '今天聊到 12.05 的排期问题',
+    '我们约在12.01见面讨论需求',
+    '12.01 今天要开一个很长的需求评审会议讨论季度排期',
+    '**2026-02-30**',
+    '后面这段也不属于 2 月 30 日。',
+    '2026-12-02',
+    '第二天正文',
+  ].join('\n')
+  const result = parseDiaryMarkdownDetailed(text, { defaultYear: 2026 })
+  assert.equal(result.entries.length, 2, '只有首尾两个合法标题成篇')
+  assert.deepEqual(result.entries.map((e) => e.date), ['2026-12-01', '2026-12-02'])
+  assert(result.entries[0].content.includes('今天聊到 12.05 的排期问题'))
+  assert(result.entries[0].content.includes('我们约在12.01见面讨论需求'))
+  assert(result.entries[0].content.includes('12.01 今天要开一个很长的需求评审会议讨论季度排期'))
+  assert(!result.entries.some((e) => e.date.includes('2026-02-30')))
 })
